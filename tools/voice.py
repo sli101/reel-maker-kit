@@ -1,0 +1,131 @@
+"""أداة الصوت: تقص التسجيل لجمل، وتطلّع توقيت كل كلمة عشان الحركة تنربط فيها.
+
+  1) قص ملف واحد لجمل (عند أطول الوقفات، مو بنص كلمة):
+       python tools/voice.py split public/vo/full.mp3 6
+     يطلّع public/vo/01.wav … 06.wav (6 = عدد جمل السكربت).
+
+  2) توقيت الكلمات لكل الجمل:
+       python tools/voice.py words public/vo --ts src/lens/MyReel.timing.ts
+     يكتب ملف فيه: طول كل جملة (secs)، اسم ملفها (audio)، وبداية كل كلمة (captions).
+
+يحتاج ffmpeg، و: pip install faster-whisper
+(أول تشغيل ينزّل موديل التفريغ، وبعدها يشتغل بدون نت.)
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def run(args):
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="ignore")
+
+
+def duration(path):
+    r = run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)])
+    try:
+        return float(r.stdout.strip().splitlines()[0])
+    except (ValueError, IndexError):
+        sys.exit(f"ما قدرت أقرا الملف: {path}")
+
+
+def silences(path, noise="-38dB", min_len=0.18):
+    err = run(["ffmpeg", "-hide_banner", "-i", str(path), "-af", f"silencedetect=n={noise}:d={min_len}", "-vn", "-f", "null", "-"]).stderr
+    starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", err)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", err)]
+    return list(zip(starts, ends))
+
+
+def split(a):
+    src = Path(a.file)
+    n = a.count
+    total = duration(src)
+    sil = silences(src)
+    # أول الكلام وآخره
+    head = sil[0][1] if sil and sil[0][0] <= 0.05 else 0.0
+    tail = sil[-1][0] if sil and len(sil[-1]) == 2 and sil[-1][1] >= total - 0.05 else total
+    inner = [(s, e) for s, e in sil if s > head + 0.05 and e < tail - 0.05]
+    if len(inner) < n - 1:
+        sys.exit(f"❌ لقيت {len(inner)} وقفة بس، والمطلوب {n - 1} (بين {n} جملة).\n"
+                 "   أعد التسجيل أو التوليد بوقفة أوضح بين الجمل (سطر فاضي أو «…» بين كل جملتين). لا تقص بنص الكلام.")
+    cuts = sorted(sorted(inner, key=lambda p: p[1] - p[0], reverse=True)[: n - 1])
+    shortest = min((e - s for s, e in cuts), default=9)
+    points = [max(0.0, head - 0.12)] + [(s + e) / 2 for s, e in cuts] + [min(total, tail + 0.25)]
+    out = []
+    for i in range(n):
+        dst = src.parent / f"{i + 1:02d}.wav"
+        r = run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-ss", f"{points[i]:.3f}", "-to", f"{points[i + 1]:.3f}",
+                 "-ac", "1", "-ar", "48000", str(dst)])
+        if r.returncode:
+            sys.exit(r.stderr)
+        out.append((dst.name, points[i + 1] - points[i]))
+    for name, d in out:
+        print(f"✅ {name}  {d:.2f}ث")
+    if shortest < 0.3:
+        print(f"⚠️ أقصر وقفة انقص عندها = {shortest:.2f}ث. اسمع الجمل: لو فيه كلمة مقطوعة، أعد الصوت بوقفات أطول.")
+    print("\n⚠️ الأداة ما تسمع. اسمع كل ملف مرة وحدة وتأكد إن كل ملف = جملة وحدة كاملة.")
+
+
+def words(a):
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        sys.exit("ثبّت المكتبة أول: pip install faster-whisper")
+    folder = Path(a.folder)
+    files = sorted(p for p in folder.iterdir() if re.fullmatch(r"\d{2}\.(wav|mp3|m4a)", p.name))
+    if not files:
+        sys.exit(f"ما لقيت ملفات 01.wav، 02.wav… داخل {folder}")
+    model = WhisperModel(a.model, device="cpu", compute_type="int8")
+    public = next((p for p in [folder, *folder.parents] if p.name == "public"), None)
+    secs, audio, captions, heard = [], [], [], []
+    start_ms = 0.0
+    for f in files:
+        sec = round(duration(f), 2)
+        segs, _ = model.transcribe(str(f), language=a.lang, word_timestamps=True, vad_filter=False)
+        ws = [w for s in segs for w in s.words]
+        for w in ws:
+            captions.append({"startMs": round(start_ms + w.start * 1000), "t": w.word.strip()})
+        heard.append(" ".join(w.word.strip() for w in ws))
+        secs.append(sec)
+        audio.append(f.relative_to(public).as_posix() if public else f.name)
+        start_ms += sec * 1000
+        print(f"✅ {f.name}  {sec:.2f}ث  {len(ws)} كلمة: {heard[-1]}")
+    data = {"secs": secs, "audio": audio, "captions": captions}
+    if a.ts:
+        ts = Path(a.ts)
+        ts.parent.mkdir(parents=True, exist_ok=True)
+        ts.write_text("/* من tools/voice.py — لا تعدّله بإيدك؛ أعد تشغيل الأداة لو تغيّر الصوت. */\n"
+                      f"export const TIMING = {json.dumps(data, ensure_ascii=False, indent=2)};\n", encoding="utf-8")
+        print(f"\nانكتب: {ts}")
+    else:
+        (folder / "timing.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"\nانكتب: {folder / 'timing.json'}")
+    print("قارن «اللي انسمع» فوق مع السكربت: كلمة ناقصة أو غلط = الصوت يحتاج إعادة، أو النطق يحتاج تشكيل.")
+    print("⚠️ التفريغ يمسك الكلمة الغلط بس. اللهجة والنبرة يحكم عليهم صاحب الحساب بأذنه.")
+
+
+def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except AttributeError:
+        pass
+    p = argparse.ArgumentParser(description="قص الصوت لجمل + توقيت الكلمات")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("split", help="قص ملف واحد لجمل عند أطول الوقفات")
+    s.add_argument("file")
+    s.add_argument("count", type=int, help="عدد الجمل بالسكربت")
+    s.set_defaults(fn=split)
+    w = sub.add_parser("words", help="توقيت كل كلمة بكل جملة")
+    w.add_argument("folder")
+    w.add_argument("--ts", help="اكتب النتيجة ملف TypeScript بهالمسار")
+    w.add_argument("--model", default="medium", help="small أسرع، medium أدق (الافتراضي)")
+    w.add_argument("--lang", default="ar")
+    w.set_defaults(fn=words)
+    a = p.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
