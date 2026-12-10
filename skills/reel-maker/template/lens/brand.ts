@@ -12,7 +12,7 @@ export const BRAND = {
   dialect: '', // اللهجة اللي ينكتب وينقال فيها الريل
 
   /* ---- الشكل ---- */
-  accent: '#C6FF3D', // لون هويتك. واحد بس
+  accent: '#2F6FEB', // لون هويتك. واحد بس. الأزرق هذا مو هوية أحد: مكان فاضي لين تجاوب المقابلة (سؤال 4)
   paper: '#F3F0E6', // الخلفية الفاتحة
   ink: '#0B0B0F', // لون الكلام
   night: '#0E0E12', // الخلفية الغامقة
@@ -20,6 +20,8 @@ export const BRAND = {
   bigFont: 'NotoNaskhArabic' as FontName, // الكلمة الكبيرة
   smallFont: 'IBMPlexSansArabic' as FontName, // باقي الكلام
   logo: null as string | null, // اسم ملف داخل public/ (PNG بخلفية شفافة)، أو null
+  helper: 'friend' as 'bot' | 'friend', // منو يقول الحل بقالب القصة: صاحب بقميص بلونك، أو روبوت بلونك
+  setting: 'majlis' as 'cafe' | 'office' | 'majlis', // وين تصير قصصك عادة (كل ريل يقدر يغيّره)
 
   /* ---- الهدف ---- */
   goal: 'comment' as 'comment' | 'follow' | 'link' | 'dm',

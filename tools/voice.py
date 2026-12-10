@@ -4,8 +4,13 @@
        python tools/voice.py split public/vo/full.mp3 6
      يطلّع public/vo/01.wav … 06.wav (6 = عدد جمل السكربت).
 
-  2) توقيت الكلمات لكل الجمل:
-       python tools/voice.py words public/vo --ts src/lens/MyReel.timing.ts
+  2) فحص آخر كل جملة (كلمة مقطوعة، أو مقطع ينعاد مثل «موثوقة قة»):
+       python tools/voice.py tails public/vo
+     (ينشغّل لحاله بعد split.)
+
+  3) توقيت الكلمات لكل الجمل:
+       python tools/voice.py words public/vo --ts src/lens/MyReel.timing.ts --script script.txt
+     (script.txt = جمل السكربت، جملة بكل سطر: يقارن آخر كلمة انسمعت مع آخر كلمة مكتوبة.)
      يكتب ملف فيه: طول كل جملة (secs)، اسم ملفها (audio)، وبداية كل كلمة (captions).
 
 يحتاج ffmpeg، و: pip install faster-whisper
@@ -65,7 +70,61 @@ def split(a):
         print(f"✅ {name}  {d:.2f}ث")
     if shortest < 0.3:
         print(f"⚠️ أقصر وقفة انقص عندها = {shortest:.2f}ث. اسمع الجمل: لو فيه كلمة مقطوعة، أعد الصوت بوقفات أطول.")
+    print("\nفحص آخر كل جملة:")
+    bad = [b for name, _ in out for b in tail_report(src.parent / name)]
+    print("\n".join("❌ " + b for b in bad) if bad else "✅ آخر كل جملة نظيف")
     print("\n⚠️ الأداة ما تسمع. اسمع كل ملف مرة وحدة وتأكد إن كل ملف = جملة وحدة كاملة.")
+    return 1 if bad else 0
+
+
+def tail_report(path):
+    """يرسم آخر ثانية من الجملة (dB كل 20ms) ويدوّر: كلمة مقطوعة، أو مقطع قصير معزول بالآخر."""
+    import numpy as np
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+                         capture_output=True).stdout
+    x = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
+    hop = 320  # 20ms
+    n = len(x) // hop
+    if n < 10:
+        return [f"{path.name}: الملف قصير وايد"]
+    db = np.array([20 * np.log10(np.sqrt(np.mean(x[i * hop:(i + 1) * hop] ** 2)) + 1e-9) for i in range(n)])
+    peak = np.percentile(db, 95)
+    on = db > peak - 30
+    last = db[-50:]
+    bars = "".join(" ▁▂▃▄▅▆▇█"[int(np.clip((d - (peak - 40)) / 40 * 8, 0, 8))] for d in last)
+    print(f"   {path.name} آخر ثانية: |{bars}|")
+    bad = []
+    if on[-3:].all():
+        bad.append(f"{path.name}: الصوت يخلص وهو يتكلم (آخر 60ms عالية) ← آخر كلمة مقطوعة. خل 0.3ث هدوء بالآخر")
+    # المقاطع (bursts) بآخر نص ثانية
+    runs, i = [], 0
+    while i < n:
+        if on[i]:
+            j = i
+            while j < n and on[j]:
+                j += 1
+            runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    if len(runs) >= 2:
+        (a0, a1), (b0, b1) = runs[-2], runs[-1]
+        gap, size = (b0 - a1) * 20, (b1 - b0) * 20
+        if b0 >= n - 30 and 80 <= size <= 260 and 40 <= gap <= 300 and (a1 - a0) * 20 >= 160:
+            bad.append(f"{path.name}: مقطع قصير ({size}ms) معزول بالآخر بعد سكتة {gap}ms ← غالباً آخر مقطع ينعاد "
+                       "(«موثوقة قة») أو نَفَس. اسمعه، ولو تكرار: قص عند السكتة اللي قبله")
+    return bad
+
+
+def tails(a):
+    folder = Path(a.folder)
+    files = sorted(p for p in folder.iterdir() if re.fullmatch(r"\d{2}\.(wav|mp3|m4a)", p.name))
+    if not files:
+        sys.exit(f"ما لقيت ملفات 01.wav، 02.wav… داخل {folder}")
+    bad = [b for f in files for b in tail_report(f)]
+    print("\n".join("❌ " + b for b in bad) if bad else "✅ آخر كل جملة نظيف")
+    print("⚠️ الرسمة تساعد بس: لو طوّلت أو قصّيت آخر جملة بيدك، اسمع آخرها بنفسك (الأداة ما تسمع).")
+    return 1 if bad else 0
 
 
 def words(a):
@@ -79,6 +138,13 @@ def words(a):
         sys.exit(f"ما لقيت ملفات 01.wav، 02.wav… داخل {folder}")
     model = WhisperModel(a.model, device="cpu", compute_type="int8")
     public = next((p for p in [folder, *folder.parents] if p.name == "public"), None)
+    lines = []
+    if a.script:
+        lines = [l.strip() for l in Path(a.script).read_text(encoding="utf-8").splitlines() if l.strip()]
+        if len(lines) != len(files):
+            print(f"⚠️ السكربت فيه {len(lines)} جملة والملفات {len(files)}: الترتيب لازم يكون نفسه")
+    norm = lambda w: re.sub(r"[^\w]", "", w).replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه").replace("ى", "ي")
+    problems = []
     secs, audio, captions, heard = [], [], [], []
     start_ms = 0.0
     for f in files:
@@ -92,6 +158,14 @@ def words(a):
         audio.append(f.relative_to(public).as_posix() if public else f.name)
         start_ms += sec * 1000
         print(f"✅ {f.name}  {sec:.2f}ث  {len(ws)} كلمة: {heard[-1]}")
+        hw = [norm(w.word) for w in ws if norm(w.word)]
+        if len(hw) >= 2 and len(hw[-1]) <= 3 and hw[-2].endswith(hw[-1]):
+            problems.append(f"{f.name}: آخر مقطع ينعاد («{hw[-2]} {hw[-1]}») ← قص عند السكتة قبله")
+        k = len(heard) - 1
+        if lines and k < len(lines) and hw:
+            want = [norm(w) for w in lines[k].split() if norm(w)]
+            if want and want[-1][:3] != hw[-1][:3]:
+                problems.append(f"{f.name}: آخر كلمة مكتوبة «{want[-1]}» وانسمعت «{hw[-1]}» ← ناقصة أو مقطوعة أو زيادة؟ اسمعها")
     data = {"secs": secs, "audio": audio, "captions": captions}
     if a.ts:
         ts = Path(a.ts)
@@ -102,8 +176,11 @@ def words(a):
     else:
         (folder / "timing.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"\nانكتب: {folder / 'timing.json'}")
+    for pr in problems:
+        print("❌ " + pr)
     print("قارن «اللي انسمع» فوق مع السكربت: كلمة ناقصة أو غلط = الصوت يحتاج إعادة، أو النطق يحتاج تشكيل.")
     print("⚠️ التفريغ يمسك الكلمة الغلط بس. اللهجة والنبرة يحكم عليهم صاحب الحساب بأذنه.")
+    return 1 if problems else 0
 
 
 def main():
@@ -122,9 +199,13 @@ def main():
     w.add_argument("--ts", help="اكتب النتيجة ملف TypeScript بهالمسار")
     w.add_argument("--model", default="medium", help="small أسرع، medium أدق (الافتراضي)")
     w.add_argument("--lang", default="ar")
+    w.add_argument("--script", help="ملف نص فيه جمل السكربت، جملة بكل سطر")
     w.set_defaults(fn=words)
+    t = sub.add_parser("tails", help="فحص آخر كل جملة: كلمة مقطوعة أو مقطع ينعاد")
+    t.add_argument("folder")
+    t.set_defaults(fn=tails)
     a = p.parse_args()
-    a.fn(a)
+    sys.exit(a.fn(a) or 0)
 
 
 if __name__ == "__main__":
