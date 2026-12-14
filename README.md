@@ -39,16 +39,21 @@
 ### 1) ثبّت الأدوات
 - **Node.js:** نزّله من nodejs.org (نسخة LTS).
 - **Python 3:** نزّله من python.org. بالويندوز علّم على «Add to PATH».
+- **Git:** نزّله من git-scm.com (بالماك موجود غالباً). أمر الخطوة 2 ما يشتغل بدونه.
 - **ffmpeg:** بالويندوز `winget install ffmpeg`، وبالماك `brew install ffmpeg`.
 - **Claude Code:** شغّل بالطرفية `npm install -g @anthropic-ai/claude-code` وبعدين `claude` وسجّل دخولك.
 - مكتبتين للأدوات: `pip install numpy faster-whisper`
 
+> بعد ما تثبّت، سكّر الطرفية وافتحها من جديد عشان تتعرف على الأدوات.
+
 ### 2) سوّ مشروع الريلات
 افتح الطرفية بالمكان اللي تبيه وشغّل:
 ```
-npx create-video@latest --skills
+npx create-video@latest --yes --blank --skills my-reels
 ```
-اختار **Blank** واكتب اسم المشروع (مثلاً `my-reels`). هالأمر يركّب **Remotion** (مكتبة فيديو بالكود) مع **السكيلات الرسمية** حقتها.
+هالأمر يسوي مجلد `my-reels` بدون ما يسألك شي، ويركّب **Remotion** (مكتبة فيديو بالكود) مع **السكيلات الرسمية** حقتها. (تبي تختار بنفسك؟ شغّل `npx create-video@latest --skills` واختار **Blank**.)
+
+> **ويندوز:** أوامر الغلاف اللي فيها `--props='{...}'` تشتغل بـ Git Bash، وتفشل بـ PowerShell. إذا Claude Code هو اللي يشغّلها ما عليك شي.
 
 ### 3) حط الملف بالمشروع
 - انسخ مجلد `skills/reel-maker` لداخل مشروعك هني: `my-reels/.claude/skills/reel-maker/`
